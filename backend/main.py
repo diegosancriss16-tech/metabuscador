@@ -1,7 +1,5 @@
 """
-Metabuscador Multimedia Pro v4
-10 fuentes: 7 sin clave + Unsplash + Pixabay + Pexels (claves opcionales)
-Cache + filtro de calidad + descarga con proxy
+Metabuscador Multimedia Pro v7 — + SearXNG (Google/Bing/YouTube/etc) = 12 fuentes
 """
 import os
 import time
@@ -18,8 +16,10 @@ dotenv.load_dotenv()
 UNSPLASH_KEY = os.getenv("UNSPLASH_KEY", "")
 PIXABAY_KEY = os.getenv("PIXABAY_KEY", "")
 PEXELS_KEY = os.getenv("PEXELS_KEY", "")
+COVERR_KEY = os.getenv("COVERR_KEY", "")
+SEARXNG_URL = os.getenv("SEARXNG_URL", "").rstrip("/")
 
-app = FastAPI(title="Metabuscador Multimedia Pro v4")
+app = FastAPI(title="Metabuscador Multimedia Pro v7")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -27,7 +27,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-UA = {"User-Agent": "MetabuscadorPro/4.0 (educational; github.com/diegosancriss16-tech/metabuscador)"}
+UA = {"User-Agent": "MetabuscadorPro/7.0 (educational; github.com/diegosancriss16-tech/metabuscador)"}
 
 # ---------------- CACHE ----------------
 CACHE: dict = {}
@@ -43,8 +43,17 @@ def cache_get(key: str):
 def cache_set(key: str, data):
     CACHE[key] = {"t": time.time(), "data": data}
 
+# ---------------- RELEVANCIA ----------------
+def relevance_score(item, terms):
+    text = f"{item.get('title','')} {item.get('extra','')}".lower()
+    score = sum(1 for t in terms if t in text)
+    w, h = item.get("width") or 0, item.get("height") or 0
+    if w >= 1200:
+        score += 1
+    return score
+
 # ---------------- PARSERS ----------------
-async def fetch(client, name, url, params, parser, timeout=20, extra_headers=None):
+async def fetch(client, name, url, params, parser, timeout=25, extra_headers=None):
     try:
         r = await client.get(url, params=params, timeout=timeout,
                              headers=extra_headers or {})
@@ -54,6 +63,45 @@ async def fetch(client, name, url, params, parser, timeout=20, extra_headers=Non
         print(f"[{name}] fallo: {e}")
         return []
 
+def p_searxng_images(d):
+    out = []
+    for r in d.get("results", []):
+        img = r.get("img_src")
+        if not img:
+            continue
+        if img.startswith("//"):
+            img = "https:" + img
+        out.append({
+            "title": r.get("title") or "SearXNG",
+            "image": img,
+            "url": r.get("url"),
+            "source": f"SearXNG ({r.get('engine','')})",
+            "type": "image",
+            "download": img,
+            "extra": r.get("engine", ""),
+            "width": (r.get("resolution") or [0, 0])[0] if isinstance(r.get("resolution"), list) else 0,
+            "height": (r.get("resolution") or [0, 0])[1] if isinstance(r.get("resolution"), list) else 0,
+        })
+    return out
+
+def p_searxng_videos(d):
+    out = []
+    for r in d.get("results", []):
+        thumb = r.get("thumbnail") or r.get("img_src") or ""
+        if thumb.startswith("//"):
+            thumb = "https:" + thumb
+        out.append({
+            "title": r.get("title") or "Video",
+            "image": thumb,
+            "url": r.get("url"),
+            "source": f"SearXNG ({r.get('engine','')})",
+            "type": "video",
+            "download": r.get("url"),
+            "extra": f"{r.get('publishedDate','')} - {r.get('length','')}",
+            "width": 0, "height": 0,
+        })
+    return out
+
 def p_openverse(d):
     return [{
         "title": r.get("title") or "Sin titulo",
@@ -62,7 +110,7 @@ def p_openverse(d):
         "source": "Openverse",
         "type": "image",
         "download": r.get("url"),
-        "extra": r.get("license"),
+        "extra": f"{r.get('license','')} - {r.get('creator','')}",
         "width": r.get("width") or 0,
         "height": r.get("height") or 0,
     } for r in d.get("results", [])]
@@ -79,14 +127,14 @@ def p_wikimedia(d):
                 "source": "Wikimedia",
                 "type": "image",
                 "download": info.get("url"),
-                "extra": "CC",
+                "extra": "CC - Wikimedia",
                 "width": info.get("width") or 0,
                 "height": info.get("height") or 0,
             })
     return out
 
 def p_met_search(d):
-    return d.get("objectIDs", [])[:6]
+    return d.get("objectIDs", [])[:8]
 
 def p_met(d):
     return [{
@@ -96,7 +144,7 @@ def p_met(d):
         "source": "Met Museum",
         "type": "image",
         "download": d.get("primaryImage"),
-        "extra": d.get("department"),
+        "extra": f"{d.get('department','')} - {d.get('artistDisplayName','')}",
         "width": 0, "height": 0,
     }] if d.get("primaryImage") else []
 
@@ -163,13 +211,13 @@ def p_loc(d):
 
 def p_unsplash(d):
     return [{
-        "title": r.get("alt_description") or "Unsplash",
+        "title": r.get("alt_description") or r.get("description") or "Unsplash",
         "image": r["urls"].get("small"),
         "url": r.get("links", {}).get("html"),
         "source": "Unsplash",
         "type": "image",
         "download": r["urls"].get("full"),
-        "extra": r.get("user", {}).get("name"),
+        "extra": f"{r.get('user', {}).get('name','')} - {r.get('likes',0)} likes",
         "width": r.get("width") or 0,
         "height": r.get("height") or 0,
     } for r in d.get("results", [])]
@@ -182,7 +230,7 @@ def p_pixabay(d):
         "source": "Pixabay",
         "type": "image",
         "download": r.get("largeImageURL"),
-        "extra": f"{r.get('likes', 0)} likes",
+        "extra": f"{r.get('likes', 0)} likes - {r.get('user','')}",
         "width": r.get("imageWidth") or 0,
         "height": r.get("imageHeight") or 0,
     } for r in d.get("hits", [])]
@@ -199,6 +247,27 @@ def p_pixabay_video(d):
         "extra": f"{v.get('duration', 0)}s",
         "width": 0, "height": 0,
     } for v in d.get("hits", [])]
+
+def p_coverr(d):
+    out = []
+    for v in d.get("videos", d.get("hits", [])):
+        urls = v.get("urls") or {}
+        dl = (urls.get("mp4") or urls.get("hd") or urls.get("sd")
+              or v.get("url") or "")
+        img = v.get("image") or v.get("thumbnail") or v.get("preview") or ""
+        if not dl:
+            continue
+        out.append({
+            "title": v.get("title") or "Coverr",
+            "image": img,
+            "url": f"https://coverr.co/videos/{v.get('id','')}",
+            "source": "Coverr",
+            "type": "video",
+            "download": dl,
+            "extra": f"{v.get('duration', '')} - 4K/HD gratis",
+            "width": 0, "height": 0,
+        })
+    return out
 
 def p_pexels_photos(d):
     return [{
@@ -251,60 +320,86 @@ async def search(
     if cached is not None:
         return cached
 
+    q_clean = q.strip()
+    terms = [t.lower() for t in q_clean.split() if len(t) > 2]
+
     async with httpx.AsyncClient(headers=UA, follow_redirects=True) as client:
         # indice 0: openverse | 1: wikimedia | 2: met_search | 3: nasa
         # indice 4: inaturalist | 5: artic_search | 6: loc
         tasks = [
             fetch(client, "openverse", "https://api.openverse.org/v1/images/",
-                  {"q": q, "page": page, "page_size": per_page,
+                  {"q": q_clean, "page": page, "page_size": per_page,
                    **({"size": "large"} if quality == "high" else {})}, p_openverse),
             fetch(client, "wikimedia", "https://commons.wikimedia.org/w/api.php",
                   {"action": "query", "format": "json", "generator": "search",
-                   "gsrsearch": f"filetype:bitmap {q}", "gsrlimit": 12,
+                   "gsrsearch": f"filetype:bitmap {q_clean}", "gsrlimit": 15,
                    "gsrnamespace": 6, "prop": "imageinfo",
                    "iiprop": "url|size", "iiurlwidth": 400}, p_wikimedia),
             fetch(client, "met", "https://collectionapi.metmuseum.org/public/collection/v1/search",
-                  {"q": q, "hasImages": "true"}, p_met_search),
+                  {"q": q_clean, "hasImages": "true"}, p_met_search),
             fetch(client, "nasa", "https://images-api.nasa.gov/search",
-                  {"q": q, "media_type": media_type or "image"}, p_nasa),
+                  {"q": q_clean, "media_type": media_type or "image"}, p_nasa),
             fetch(client, "inaturalist", "https://api.inaturalist.org/v1/observations",
-                  {"q": q, "photos": "true", "per_page": 12}, p_inaturalist),
+                  {"q": q_clean, "photos": "true", "per_page": 12}, p_inaturalist),
             fetch(client, "artic", "https://api.artic.edu/api/v1/artworks/search",
-                  {"q": q, "limit": 8,
+                  {"q": q_clean, "limit": 8,
                    "fields": "id,title,image_id,artist_display,thumbnail"}, p_artic_search),
             fetch(client, "loc", "https://www.loc.gov/photos/",
-                  {"q": q, "fo": "json", "c": 10}, p_loc,
+                  {"q": q_clean, "fo": "json", "c": 10}, p_loc,
                   extra_headers={"Accept": "application/json"}),
         ]
 
+        if SEARXNG_URL:
+            tasks.append(fetch(client, "searxng-images",
+                               f"{SEARXNG_URL}/search",
+                               {"q": q_clean, "categories": "images",
+                                "format": "json", "safesearch": 1},
+                               p_searxng_images))
+            if not media_type or media_type == "video":
+                tasks.append(fetch(client, "searxng-videos",
+                                   f"{SEARXNG_URL}/search",
+                                   {"q": q_clean, "categories": "videos",
+                                    "format": "json", "safesearch": 1},
+                                   p_searxng_videos))
+
         if UNSPLASH_KEY:
             tasks.append(fetch(client, "unsplash", "https://api.unsplash.com/search/photos",
-                               {"query": q, "per_page": per_page,
+                               {"query": q_clean, "per_page": per_page,
+                                "order_by": "relevant",
+                                "content_filter": "high",
                                 "client_id": UNSPLASH_KEY}, p_unsplash))
 
         if PIXABAY_KEY:
             tasks.append(fetch(client, "pixabay", "https://pixabay.com/api/",
-                               {"key": PIXABAY_KEY, "q": q, "per_page": per_page,
-                                "page": page, "safesearch": "true"}, p_pixabay))
+                               {"key": PIXABAY_KEY, "q": q_clean, "per_page": per_page,
+                                "page": page, "safesearch": "true",
+                                "order": "popular", "image_type": "all"}, p_pixabay))
             tasks.append(fetch(client, "pixabay-video", "https://pixabay.com/api/videos/",
-                               {"key": PIXABAY_KEY, "q": q, "per_page": 8}, p_pixabay_video))
+                               {"key": PIXABAY_KEY, "q": q_clean, "per_page": 8}, p_pixabay_video))
+
+        if COVERR_KEY:
+            tasks.append(fetch(client, "coverr", "https://api.coverr.co/videos",
+                               {"query": q_clean, "page_size": 10,
+                                "sort": "popular", "urls": "true"},
+                               p_coverr,
+                               extra_headers={"Authorization": f"Bearer {COVERR_KEY}"}))
 
         if PEXELS_KEY:
             tasks.append(fetch(client, "pexels", "https://api.pexels.com/v1/search",
-                               {"query": q, "per_page": per_page, "page": page},
+                               {"query": q_clean, "per_page": per_page, "page": page},
                                p_pexels_photos,
                                extra_headers={"Authorization": PEXELS_KEY}))
             tasks.append(fetch(client, "pexels-video", "https://api.pexels.com/videos/search",
-                               {"query": q, "per_page": 8},
+                               {"query": q_clean, "per_page": 8},
                                p_pexels_videos,
                                extra_headers={"Authorization": PEXELS_KEY}))
 
         tasks.append(fetch(client, "openverse-audio", "https://api.openverse.org/v1/audio/",
-                            {"q": q, "page_size": 8}, p_openverse_audio))
+                            {"q": q_clean, "page_size": 8}, p_openverse_audio))
 
         results_lists = await asyncio.gather(*tasks)
 
-        # Met: 2 pasos (buscar IDs -> traer objetos)
+        # Met: 2 pasos
         results = []
         met_ids = results_lists[2]
         if met_ids:
@@ -338,8 +433,13 @@ async def search(
             seen.add(key)
             unique.append(r)
 
+    unique = [r for r in unique if r.get("image") or r.get("type") == "audio"]
+
     if media_type:
         unique = [r for r in unique if r.get("type") == media_type]
+
+    if terms:
+        unique.sort(key=lambda r: relevance_score(r, terms), reverse=True)
 
     if quality == "high":
         filtered = [r for r in unique if (r.get("width") or 0) >= 1200]
@@ -354,7 +454,6 @@ async def search(
 
 @app.get("/api/download")
 async def download(url: str):
-    """Proxy de descarga con cabeceras correctas."""
     if not url.startswith("http"):
         raise HTTPException(400, "URL invalida")
     site = "/".join(url.split("/")[:3])
@@ -376,9 +475,19 @@ async def download(url: str):
 
 @app.get("/api/health")
 async def health():
+    searxng_ok = False
+    if SEARXNG_URL:
+        try:
+            async with httpx.AsyncClient(timeout=3) as c:
+                r = await c.get(f"{SEARXNG_URL}/healthz")
+                searxng_ok = r.status_code == 200
+        except Exception:
+            searxng_ok = False
     return {"status": "ok", "cache_size": len(CACHE),
             "unsplash": bool(UNSPLASH_KEY),
             "pixabay": bool(PIXABAY_KEY),
+            "coverr": bool(COVERR_KEY),
+            "searxng": searxng_ok,
             "pexels": bool(PEXELS_KEY)}
 
 if __name__ == "__main__":
