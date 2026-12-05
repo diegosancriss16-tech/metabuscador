@@ -47,7 +47,7 @@
 <body>
 <header>
   <h1>🔎 Metabuscador <span>Multimedia Pro</span></h1>
-  <p style="color:var(--muted);font-size:.85rem;margin-top:4px">+8 fuentes de imágenes, videos y audios libres</p>
+  <p style="color:var(--muted);font-size:.85rem;margin-top:4px">10 fuentes: imagenes, videos y audio libres</p>
 </header>
 
 <div class="controls">
@@ -57,6 +57,10 @@
     <option value="image">Imágenes</option>
     <option value="video">Videos</option>
     <option value="audio">Audio</option>
+  </select>
+  <select id="quality">
+    <option value="">Calidad: normal</option>
+    <option value="high">Calidad: alta (HD)</option>
   </select>
   <button class="btn-accent" onclick="doSearch()">Buscar</button>
   <button class="btn-icon" id="themeBtn" onclick="toggleTheme()" title="Modo claro/oscuro">🌙</button>
@@ -68,7 +72,7 @@
 
 <script>
 const API = "http://127.0.0.1:8000";
-let page = 1, lastQ = "", lastType = "";
+let page = 1, lastQ = "", lastType = "", lastQuality = "";
 
 function toggleTheme() {
   document.body.classList.toggle("light");
@@ -79,7 +83,10 @@ function toggleTheme() {
 async function doSearch() {
   const q = document.getElementById("q").value.trim();
   if (!q) return;
-  lastQ = q; lastType = document.getElementById("type").value; page = 1;
+  lastQ = q;
+  lastType = document.getElementById("type").value;
+  lastQuality = document.getElementById("quality").value;
+  page = 1;
   document.getElementById("grid").innerHTML = "";
   await search();
 }
@@ -92,6 +99,7 @@ async function search(append = false) {
   try {
     const params = new URLSearchParams({ q: lastQ, page, per_page: 20 });
     if (lastType) params.set("media_type", lastType);
+    if (lastQuality) params.set("quality", lastQuality);
     const res = await fetch(`${API}/api/search?${params}`);
     const data = await res.json();
     status.textContent = `✅ ${data.count} resultados (página ${page})`;
@@ -103,6 +111,7 @@ async function search(append = false) {
 
 function render(items, append) {
   const grid = document.getElementById("grid");
+  const status = document.getElementById("status");
   if (!append) grid.innerHTML = "";
   if (!items || !items.length) { if (!append) status.textContent = "Sin resultados"; return; }
   for (const r of items) {
