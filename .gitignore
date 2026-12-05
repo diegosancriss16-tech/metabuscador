@@ -11,3 +11,7 @@ cloudflared.exe
 # Sistema operativo
 Thumbs.db
 Desktop.ini
+
+.vscode/
+Cloudflare/
+*.exe
