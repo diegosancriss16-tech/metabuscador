@@ -1,0 +1,13 @@
+# Claves secretas - NUNCA subir
+.env
+
+# Archivos compilados de Python
+__pycache__/
+*.pyc
+
+# Ejecutable de Cloudflare (se descarga aparte)
+cloudflared.exe
+
+# Sistema operativo
+Thumbs.db
+Desktop.ini
